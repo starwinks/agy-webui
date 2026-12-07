@@ -482,3 +482,70 @@ export async function ensureRemoteCwd(machine, cwd) {
     throw new Error(`工作目录不存在: ${cwd}`);
   }
 }
+
+// ------------------------------------------------------------- dir browsing
+
+const DIR_SCRIPT = String.raw`
+import sys, os, json
+
+raw = sys.argv[1] if len(sys.argv) > 1 else ""
+limit = int(sys.argv[2]) if len(sys.argv) > 2 else 60
+
+home = os.path.expanduser("~")
+target = os.path.expanduser(raw) if raw else home
+if not os.path.isabs(target):
+    target = os.path.join(home, target)
+
+trailing = target.endswith(os.sep) or target == os.sep
+base = target.rstrip(os.sep) or os.sep
+if trailing:
+    directory, prefix = base, ""
+else:
+    directory, prefix = os.path.dirname(base) or os.sep, os.path.basename(base)
+
+if not os.path.isdir(directory):
+    directory, prefix = os.path.dirname(directory) or os.sep, ""
+
+entries = []
+try:
+    names = os.listdir(directory)
+except OSError:
+    names = []
+
+low = prefix.lower()
+for name in sorted(names):
+    if name.startswith("."):
+        continue
+    if low and not name.lower().startswith(low):
+        continue
+    full = os.path.join(directory, name)
+    if not os.path.isdir(full):
+        continue
+    entries.append({"name": name, "path": full})
+    if len(entries) >= limit:
+        break
+
+hidden = 0
+try:
+    hidden = sum(1 for n in os.listdir(directory) if n.startswith(".") and os.path.isdir(os.path.join(directory, n)))
+except OSError:
+    hidden = 0
+
+sys.stdout.write(json.dumps({
+    "base": directory,
+    "prefix": prefix,
+    "parent": os.path.dirname(directory.rstrip(os.sep)) or os.sep,
+    "home": home,
+    "dirs": entries,
+    "hiddenCount": hidden,
+}))
+`;
+
+export async function remoteDirs(machine, raw, limit = 60) {
+  const { out } = await runSsh(
+    machine,
+    sshCommand(machine, ['python3', '-', raw || '', String(limit)]),
+    { timeout: 15000, input: DIR_SCRIPT },
+  );
+  return JSON.parse(out);
+}

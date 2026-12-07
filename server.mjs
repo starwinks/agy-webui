@@ -1,6 +1,8 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import { readFile, writeFile, mkdir, stat } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
@@ -26,6 +28,7 @@ import {
 import {
   configFile,
   ensureRemoteCwd,
+  remoteDirs,
   getMachine,
   machineList,
   parseModels,
@@ -267,6 +270,55 @@ async function listModels(machine) {
   return value;
 }
 
+
+// ------------------------------------------------------------ dir browsing
+
+const MAX_DIRS = 60;
+
+function localDirs(raw, limit = MAX_DIRS) {
+  const home = os.homedir();
+  const input = raw ? raw.trim() : '';
+  // 尾随斜杠表示「列出这个目录的内容」，否则把最后一段当作前缀过滤
+  const trailing = !input || input.endsWith('/') || input === '~';
+
+  let target = input;
+  if (!target || target === '~') target = home;
+  else if (target.startsWith('~/')) target = path.join(home, target.slice(2));
+  if (!path.isAbsolute(target)) target = path.join(home, target);
+
+  const trimmed = target.replace(/\/+$/, '') || '/';
+  const directory = trailing ? trimmed : path.dirname(trimmed);
+  const prefix = trailing || trimmed === '/' ? '' : path.basename(trimmed);
+
+  let names = [];
+  try {
+    names = fs.readdirSync(directory, { withFileTypes: true });
+  } catch {
+    names = [];
+  }
+
+  const low = prefix.toLowerCase();
+  const dirs = [];
+  for (const entry of names.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.name.startsWith('.')) continue;
+    if (low && !entry.name.toLowerCase().startsWith(low)) continue;
+    if (!entry.isDirectory()) continue;
+    dirs.push({ name: entry.name, path: path.join(directory, entry.name) });
+    if (dirs.length >= limit) break;
+  }
+
+  const normalizedBase = directory.replace(/\/+$/, '') || '/';
+
+  return {
+    base: directory,
+    prefix,
+    parent: normalizedBase === '/' ? '/' : path.dirname(normalizedBase),
+    home,
+    dirs,
+    hiddenCount: 0,
+  };
+}
+
 // ------------------------------------------------------------------ session
 
 const sessions = new Map();
@@ -299,8 +351,10 @@ class Session {
   spawnProcess() {
     const args = ['--input-format', 'stream-json', '--output-format', 'stream-json'];
     const o = this.options;
+    // 有些模型名本身带强度后缀（如 gemini-4-neon-xhigh），再传 --effort 会被拒绝
+    const modelEffort = /-(low|medium|high|xhigh|max)$/.test(o.model || '');
     if (o.model && o.model !== 'default') args.push('--model', o.model);
-    if (o.effort && o.effort !== 'default') args.push('--effort', o.effort);
+    if (o.effort && o.effort !== 'default' && !modelEffort) args.push('--effort', o.effort);
     if (o.mode && o.mode !== 'default') args.push('--mode', o.mode);
     if (o.skipPermissions) args.push('--dangerously-skip-permissions');
     if (this.conversationId) args.push('--conversation', this.conversationId);
@@ -728,6 +782,17 @@ async function handleApi(req, res, url) {
   if (!machine) return json(res, 404, { error: '未知接口' });
 
   const rest = parts.slice(3);
+
+  if (req.method === 'GET' && rest.length === 1 && rest[0] === 'dirs') {
+    const raw = url.searchParams.get('path') || '';
+    try {
+      const data =
+        machine.kind === 'local' ? localDirs(raw) : await remoteDirs(machine, raw);
+      return json(res, 200, data);
+    } catch (error) {
+      return json(res, 502, { error: `读取目录失败: ${error.message}` });
+    }
+  }
 
   if (req.method === 'GET' && rest.length === 1 && rest[0] === 'models') {
     const { list, error } = await listModels(machine);

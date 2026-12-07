@@ -63,13 +63,22 @@ const els = {
   sidebarToggle: $('sidebarToggle'),
   sidebarClose: $('sidebarClose'),
   sidebarBackdrop: $('sidebarBackdrop'),
-  controlsToggle: $('controlsToggle'),
-  controls: $('controls'),
+  settingsBtn: $('settingsBtn'),
+  settingsPanel: $('settingsPanel'),
+  settingsClose: $('settingsClose'),
+  effortSeg: $('effortSeg'),
+  effortHint: $('effortHint'),
+  modeSeg: $('modeSeg'),
+  metaModel: $('metaModel'),
+  metaEffort: $('metaEffort'),
+  metaMode: $('metaMode'),
+  metaSummary: $('metaSummary'),
   logoutBtn: $('logoutBtn'),
   model: $('model'),
-  effort: $('effort'),
-  mode: $('mode'),
   cwd: $('cwd'),
+  cwdCombo: $('cwdCombo'),
+  cwdList: $('cwdList'),
+  cwdUp: $('cwdUp'),
   skipPermissions: $('skipPermissions'),
 };
 
@@ -86,6 +95,9 @@ const state = {
   conversations: [],
   machine: null,
   defaultCwd: '',
+  effort: 'default',
+  mode: 'default',
+  dir: { items: [], index: -1, open: false, timer: null, seq: 0, data: null },
 };
 
 // --------------------------------------------------------------- rendering
@@ -535,11 +547,16 @@ function newChat() {
 
 // --------------------------------------------------------------- chat flow
 
+function modelHasEffort(model) {
+  return /-(low|medium|high|xhigh|max)$/.test(model || '');
+}
+
 function readOptions() {
   return {
     model: els.model.value || 'default',
-    effort: els.effort.value || 'default',
-    mode: els.mode.value || 'default',
+    // 模型名已含强度时不再传 effort，否则 agy 会报冲突
+    effort: modelHasEffort(els.model.value) ? 'default' : state.effort,
+    mode: state.mode,
     skipPermissions: els.skipPermissions.checked,
     cwd: els.cwd.value.trim(),
   };
@@ -549,14 +566,35 @@ function saveOptions() {
   localStorage.setItem(LS.options, JSON.stringify(readOptions()));
 }
 
+const EFFORT_VALUES = ['default', 'low', 'medium', 'high', 'xhigh', 'max'];
+const MODE_VALUES = ['default', 'accept-edits', 'auto', 'plan'];
+
+const EFFORT_LABEL = {
+  default: '默认强度',
+  low: 'low',
+  medium: 'medium',
+  high: 'high',
+  xhigh: 'xhigh',
+  max: 'max',
+};
+
+const MODE_LABEL = {
+  default: '默认模式',
+  'accept-edits': '自动改文件',
+  auto: 'auto',
+  plan: 'plan',
+};
+
 function restoreOptions() {
   let saved = {};
   try {
     saved = JSON.parse(localStorage.getItem(LS.options) || '{}');
   } catch {}
-  if (saved.effort) els.effort.value = saved.effort;
-  if (saved.mode) els.mode.value = saved.mode;
-  if (typeof saved.skipPermissions === 'boolean') els.skipPermissions.checked = saved.skipPermissions;
+  state.effort = EFFORT_VALUES.includes(saved.effort) ? saved.effort : 'default';
+  state.mode = MODE_VALUES.includes(saved.mode) ? saved.mode : 'default';
+  if (typeof saved.skipPermissions === 'boolean') {
+    els.skipPermissions.checked = saved.skipPermissions;
+  }
   if (saved.cwd) els.cwd.value = saved.cwd;
   state.savedModel = saved.model || 'default';
 }
@@ -857,6 +895,192 @@ async function stopTurn() {
   els.stopBtn.textContent = '停止';
 }
 
+
+// -------------------------------------------------------- directory picker
+
+function closeDirList() {
+  state.dir.open = false;
+  state.dir.index = -1;
+  els.cwdList.hidden = true;
+  els.cwd.setAttribute('aria-expanded', 'false');
+}
+
+function highlightDir(index) {
+  const items = els.cwdList.querySelectorAll('li');
+  if (!items.length) return;
+  state.dir.index = (index + items.length) % items.length;
+  items.forEach((item, i) => {
+    const active = i === state.dir.index;
+    item.classList.toggle('active', active);
+    item.setAttribute('aria-selected', String(active));
+  });
+  items[state.dir.index].scrollIntoView({ block: 'nearest' });
+}
+
+function chooseDir(path, { drill = true } = {}) {
+  els.cwd.value = `${path}/`;
+  els.cwd.dataset.touched = '1';
+  saveOptions();
+  if (drill) loadDirs(path + '/');
+  else closeDirList();
+}
+
+function renderDirList(data) {
+  if (!data) return;
+  state.dir.data = data;
+  if (!state.dir.open) return;
+  const items = data.dirs || [];
+  els.cwdList.replaceChildren();
+
+  if (data.base && data.base !== '/') {
+    const up = document.createElement('li');
+    up.className = 'combo-item combo-up-item';
+    up.setAttribute('role', 'option');
+    up.dataset.path = data.parent;
+    up.dataset.enter = '1';
+    up.innerHTML = '<span class="combo-name">..</span><span class="combo-arrow">↑</span>';
+    els.cwdList.append(up);
+  }
+
+  for (const dir of items) {
+    const li = document.createElement('li');
+    li.className = 'combo-item';
+    li.setAttribute('role', 'option');
+    li.dataset.path = dir.path;
+    li.dataset.enter = '1';
+    const name = document.createElement('span');
+    name.className = 'combo-name';
+    name.textContent = dir.name;
+    const arrow = document.createElement('span');
+    arrow.className = 'combo-arrow';
+    arrow.textContent = '›';
+    li.append(name, arrow);
+    els.cwdList.append(li);
+  }
+
+  if (!items.length) {
+    const empty = document.createElement('li');
+    empty.className = 'combo-empty';
+    empty.textContent = data.prefix ? `没有匹配「${data.prefix}」的目录` : '没有子目录';
+    els.cwdList.append(empty);
+  }
+
+  els.cwdList.hidden = false;
+  els.cwd.setAttribute('aria-expanded', 'true');
+
+  const base = document.createElement('li');
+  base.className = 'combo-base';
+  base.textContent = data.base;
+  els.cwdList.append(base);
+
+  state.dir.items = items;
+  state.dir.index = -1;
+}
+
+async function loadDirs(raw) {
+  const seq = ++state.dir.seq;
+  try {
+    const res = await apiFetch(`${API}/dirs?path=${encodeURIComponent(raw)}`);
+    const data = await res.json();
+    if (seq !== state.dir.seq) return;
+    renderDirList(data);
+  } catch {
+    if (seq === state.dir.seq) closeDirList();
+  }
+}
+
+function openDirList() {
+  state.dir.open = true;
+  loadDirs(els.cwd.value);
+}
+
+els.cwd.addEventListener('focus', () => {
+  if (!state.dir.open) openDirList();
+});
+
+els.cwd.addEventListener('input', () => {
+  els.cwd.dataset.touched = '1';
+  saveOptions();
+  state.dir.open = true;
+  clearTimeout(state.dir.timer);
+  state.dir.timer = setTimeout(() => loadDirs(els.cwd.value), 120);
+});
+
+els.cwd.addEventListener('keydown', (event) => {
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (!state.dir.open) {
+      openDirList();
+      event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    const items = els.cwdList.querySelectorAll('.combo-item');
+    if (!items.length) return;
+    if (state.dir.index === -1) {
+      // 首次按键跳过「..」，直接选中第一个真实子目录
+      const first = items[0].classList.contains('combo-up-item') && items.length > 1 ? 1 : 0;
+      highlightDir(first);
+      return;
+    }
+    highlightDir(state.dir.index + (event.key === 'ArrowDown' ? 1 : -1));
+    return;
+  }
+  if (event.key === 'Enter') {
+    const active = els.cwdList.querySelector('.combo-item.active');
+    if (state.dir.open && active) {
+      event.preventDefault();
+      chooseDir(active.dataset.path);
+    }
+    return;
+  }
+  if (event.key === 'Escape') {
+    event.stopPropagation();
+    closeDirList();
+    return;
+  }
+  if (event.key === 'Tab') {
+    const active = els.cwdList.querySelector('.combo-item.active');
+    if (state.dir.open && active) {
+      event.preventDefault();
+      chooseDir(active.dataset.path, { drill: false });
+      els.cwdUp.focus();
+    }
+  }
+});
+
+els.cwdList.addEventListener('mousedown', (event) => {
+  // 避免输入框先失焦
+  event.preventDefault();
+});
+
+els.cwdList.addEventListener('click', (event) => {
+  const item = event.target.closest('.combo-item');
+  if (!item) return;
+  chooseDir(item.dataset.path);
+  els.cwd.focus();
+});
+
+els.cwdList.addEventListener('mousemove', (event) => {
+  const item = event.target.closest('.combo-item');
+  if (!item) return;
+  const items = [...els.cwdList.querySelectorAll('.combo-item')];
+  highlightDir(items.indexOf(item));
+});
+
+els.cwdUp.addEventListener('click', () => {
+  const parent = state.dir.data?.parent;
+  if (parent) {
+    chooseDir(parent);
+    els.cwd.focus();
+  } else {
+    loadDirs(els.cwd.value);
+  }
+});
+
+document.addEventListener('click', (event) => {
+  if (!els.cwdCombo.contains(event.target)) closeDirList();
+});
+
 // ------------------------------------------------------------ mobile chrome
 
 function setDrawer(open) {
@@ -870,16 +1094,78 @@ els.sidebarToggle.addEventListener('click', () => setDrawer(true));
 els.sidebarClose.addEventListener('click', () => setDrawer(false));
 els.sidebarBackdrop.addEventListener('click', () => setDrawer(false));
 
-els.controlsToggle.addEventListener('click', () => {
-  const open = !els.controls.classList.contains('open');
-  els.controls.classList.toggle('open', open);
-  els.controlsToggle.setAttribute('aria-expanded', String(open));
+function setSettings(open) {
+  els.settingsPanel.hidden = !open;
+  els.settingsBtn.setAttribute('aria-expanded', String(open));
+  els.settingsBtn.classList.toggle('active', open);
+  if (open) {
+    els.model.focus({ preventScroll: true });
+  }
+}
+
+els.settingsBtn.addEventListener('click', (event) => {
+  event.stopPropagation();
+  setSettings(els.settingsPanel.hidden);
 });
+els.settingsClose.addEventListener('click', () => setSettings(false));
+els.metaSummary.addEventListener('click', () => setSettings(true));
+els.settingsPanel.addEventListener('click', (event) => event.stopPropagation());
+
+addEventListener('click', () => {
+  if (!els.settingsPanel.hidden) setSettings(false);
+});
+
+function pickSegment(group, value, onChange) {
+  for (const button of group.querySelectorAll('button')) {
+    const active = button.dataset.value === value;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-pressed', String(active));
+  }
+  onChange(value);
+}
+
+function wireSegment(group, values, apply) {
+  group.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-value]');
+    if (!button) return;
+    const value = button.dataset.value;
+    if (!values.includes(value)) return;
+    pickSegment(group, value, apply);
+    saveOptions();
+    syncSettingsSummary();
+  });
+}
+
+function syncSettingsSummary() {
+  const locked = modelHasEffort(els.model.value);
+  const effort = locked ? 'default' : state.effort;
+
+  pickSegment(els.effortSeg, effort, () => {});
+  pickSegment(els.modeSeg, state.mode, () => {});
+
+  els.effortSeg.classList.toggle('is-disabled', locked);
+  els.effortSeg.setAttribute('aria-disabled', String(locked));
+  for (const button of els.effortSeg.querySelectorAll('button')) {
+    button.disabled = locked;
+  }
+  els.effortHint.hidden = !locked;
+
+  const modelLabel = els.model.selectedOptions[0]?.textContent || '默认';
+  const effortLabel = locked ? '强度内置' : EFFORT_LABEL[state.effort] || state.effort;
+  els.metaModel.textContent = modelLabel;
+  els.metaEffort.textContent = effortLabel;
+  els.metaMode.textContent = MODE_LABEL[state.mode] || state.mode;
+  els.metaModel.classList.toggle('is-custom', els.model.value !== 'default');
+  els.metaEffort.classList.toggle('is-custom', !locked && state.effort !== 'default');
+  els.metaMode.classList.toggle('is-custom', state.mode !== 'default');
+}
 
 els.logoutBtn.addEventListener('click', logout);
 
 addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') setDrawer(false);
+  if (event.key !== 'Escape') return;
+  setDrawer(false);
+  setSettings(false);
 });
 
 // -------------------------------------------------------------------- theme
@@ -1079,6 +1365,7 @@ async function loadModels() {
   const saved = state.savedModel || 'default';
   if (![...els.model.options].some((o) => o.value === saved)) addOption(saved, saved);
   els.model.value = saved;
+  syncSettingsSummary();
 }
 
 async function loadMachine() {
@@ -1169,9 +1456,20 @@ els.input.addEventListener('input', () => {
   els.input.style.height = Math.min(els.input.scrollHeight, 220) + 'px';
 });
 
-for (const control of [els.model, els.effort, els.mode, els.skipPermissions]) {
-  control.addEventListener('change', saveOptions);
+wireSegment(els.effortSeg, EFFORT_VALUES, (value) => {
+  state.effort = value;
+});
+wireSegment(els.modeSeg, MODE_VALUES, (value) => {
+  state.mode = value;
+});
+
+for (const control of [els.model, els.skipPermissions]) {
+  control.addEventListener('change', () => {
+    saveOptions();
+    syncSettingsSummary();
+  });
 }
+
 els.cwd.addEventListener('input', () => {
   els.cwd.dataset.touched = '1';
   saveOptions();
