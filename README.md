@@ -11,6 +11,8 @@
                       └── 远程: ssh <host> agy
 ```
 
+![机器选择](docs/picker-dark.png)
+
 ## 特性
 
 - **流式输出**：直接消费 `agy --input-format stream-json --output-format stream-json`，文本按增量渲染。

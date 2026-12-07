@@ -44,10 +44,15 @@
         </div>
       </header>
       <main class="picker-main">
-        <h1 class="picker-title">选择要控制的机器</h1>
-        <p class="picker-lead">会话在主机的 agy 上跑，这里只是遥控面板。</p>
+        <div class="picker-intro">
+          <h1 class="picker-title">选择要控制的机器</h1>
+          <p class="picker-lead">会话在主机的 agy 上运行，这里只是遥控面板。</p>
+        </div>
         <div id="machineGrid" class="machine-grid" aria-live="polite"></div>
         <p id="pickerError" class="picker-error" role="alert" hidden></p>
+        <p class="picker-foot">
+          在线状态每 15 秒刷新一次 · 在 <code>machines.json</code> 中添加或修改机器
+        </p>
       </main>
     </section>
 

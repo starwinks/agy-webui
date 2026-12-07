@@ -1014,8 +1014,9 @@ function machineCard(machine) {
   if (machine.online) {
     if (typeof machine.latencyMs === 'number') bits.push(`${machine.latencyMs}ms`);
     if (machine.version) bits.push(machine.version);
-  } else if (machine.error) {
-    bits.push(machine.error.slice(0, 80));
+  } else {
+    // 不在卡片上暴露连接细节（可能含内网地址），只在 tooltip 里给出
+    bits.push('连接失败');
   }
   const meta = el('div', 'machine-meta', bits.filter(Boolean).join(' · '));
   meta.title = machine.error || '';
