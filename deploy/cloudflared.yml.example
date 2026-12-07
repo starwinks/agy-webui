@@ -1,0 +1,11 @@
+tunnel: <tunnel-id>
+credentials-file: /home/<user>/.cloudflared/<tunnel-id>.json
+protocol: http2
+
+ingress:
+  - hostname: agy.example.com
+    service: http://127.0.0.1:7788
+    originRequest:
+      connectTimeout: 30s
+      httpHostHeader: agy.example.com
+  - service: http_status:404

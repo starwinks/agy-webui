@@ -1,0 +1,17 @@
+{
+  "machines": [
+    {
+      "id": "local",
+      "label": "本机",
+      "kind": "local",
+      "cwd": "~"
+    },
+    {
+      "id": "gpu1",
+      "label": "GPU 节点",
+      "kind": "ssh",
+      "host": "gpu1",
+      "cwd": "~"
+    }
+  ]
+}

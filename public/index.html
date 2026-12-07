@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0e14" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#f7f8fb" media="(prefers-color-scheme: light)" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <title>agy webui</title>
+    <script src="/theme.js"></script>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body data-view="loading">
+    <!-- 登录 -->
+    <section id="viewLogin" class="view login-view" hidden>
+      <form id="loginForm" class="login-card" autocomplete="on">
+        <div class="brand login-brand">
+          <span class="brand-mark">agy</span>
+          <span class="brand-sub">webui</span>
+        </div>
+        <p class="login-lead">输入访问密码以继续。</p>
+        <label class="login-field">
+          <span>访问密码</span>
+          <input id="password" type="password" name="password" required autocomplete="current-password" enterkeyhint="go" />
+        </label>
+        <button id="loginBtn" class="send login-submit" type="submit">登录</button>
+        <p id="loginError" class="login-error" role="alert" hidden></p>
+        <p id="loginHint" class="login-hint" hidden></p>
+      </form>
+    </section>
+
+    <!-- 机器选择 -->
+    <section id="viewPicker" class="view picker-view" hidden>
+      <header class="picker-head">
+        <div class="brand">
+          <span class="brand-mark">agy</span>
+          <span class="brand-sub">webui</span>
+        </div>
+        <div class="picker-head-actions">
+          <button id="themeToggle" class="theme-toggle" type="button" title="切换主题">白天模式</button>
+          <button id="pickerLogout" class="logout" type="button">退出登录</button>
+        </div>
+      </header>
+      <main class="picker-main">
+        <h1 class="picker-title">选择要控制的机器</h1>
+        <p class="picker-lead">会话在主机的 agy 上跑，这里只是遥控面板。</p>
+        <div id="machineGrid" class="machine-grid" aria-live="polite"></div>
+        <p id="pickerError" class="picker-error" role="alert" hidden></p>
+      </main>
+    </section>
+
+    <!-- 对话 -->
+    <section id="viewChat" class="view app" hidden>
+      <aside id="sidebar" class="sidebar">
+        <div class="brand">
+          <span class="brand-mark">agy</span>
+          <span class="brand-sub">webui</span>
+          <button id="sidebarClose" class="sidebar-close" type="button" aria-label="关闭菜单">✕</button>
+        </div>
+        <button id="newChat" class="new-chat" type="button">＋ 新对话</button>
+        <input id="convFilter" class="filter" type="search" placeholder="筛选对话…" autocomplete="off" />
+        <div id="convList" class="conv-list" aria-live="polite"></div>
+        <div class="sidebar-foot">
+          <span id="serverInfo">连接中…</span>
+          <button id="logoutBtn" class="logout" type="button">退出登录</button>
+        </div>
+      </aside>
+      <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
+
+      <main class="main">
+        <header class="topbar">
+          <button id="sidebarToggle" class="icon-btn" type="button" aria-label="打开对话列表">☰</button>
+          <div class="topbar-title">
+            <a id="machineTag" class="machine-tag" href="/" title="切换机器">…</a>
+            <h1 id="convTitle">新对话</h1>
+            <button id="convIdChip" class="conv-id" type="button" hidden title="复制对话 ID"></button>
+          </div>
+          <div class="topbar-status">
+            <button id="themeToggleChat" class="theme-toggle" type="button" title="切换主题">白天模式</button>
+            <span id="statusPill" class="pill idle">就绪</span>
+          </div>
+        </header>
+
+        <div id="offlineBanner" class="offline-banner" hidden></div>
+
+        <div id="messages" class="messages">
+          <div class="empty">
+            <div class="empty-mark">agy</div>
+            <p>输入消息，开始一次 CLI 对话。</p>
+            <p class="empty-hint">流式输出 · 工具调用可视化 · 对话可续接</p>
+          </div>
+        </div>
+
+        <footer class="composer">
+          <div class="composer-box">
+            <textarea id="input" rows="1" placeholder="给 agy 发消息…（Enter 发送，Shift+Enter 换行）"></textarea>
+            <div class="composer-actions">
+              <button id="controlsToggle" class="icon-btn controls-toggle" type="button" aria-label="会话设置" aria-expanded="false">⚙</button>
+              <button id="sendBtn" class="send" type="button">发送</button>
+              <button id="stopBtn" class="stop" type="button" hidden>停止</button>
+            </div>
+          </div>
+          <div class="controls" id="controls">
+            <label class="ctl">
+              <span>模型</span>
+              <select id="model"></select>
+            </label>
+            <label class="ctl">
+              <span>推理强度</span>
+              <select id="effort">
+                <option value="default">默认</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
+                <option value="max">max</option>
+              </select>
+            </label>
+            <label class="ctl">
+              <span>模式</span>
+              <select id="mode">
+                <option value="default">默认</option>
+                <option value="accept-edits">accept-edits</option>
+                <option value="auto">auto</option>
+                <option value="plan">plan</option>
+              </select>
+            </label>
+            <label class="ctl ctl-cwd">
+              <span>工作目录</span>
+              <input id="cwd" type="text" spellcheck="false" />
+            </label>
+            <label class="ctl ctl-check" title="等价于 --dangerously-skip-permissions">
+              <input id="skipPermissions" type="checkbox" />
+              <span>跳过权限确认</span>
+            </label>
+          </div>
+        </footer>
+      </main>
+    </section>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

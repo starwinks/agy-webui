@@ -1,0 +1,14 @@
+[Unit]
+Description=Cloudflare Tunnel for agy webui
+After=network-online.target agy-webui.service
+Wants=network-online.target
+Requires=agy-webui.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env cloudflared --no-autoupdate --config /home/<user>/.cloudflared/agy-webui.yml tunnel run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

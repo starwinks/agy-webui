@@ -1,0 +1,18 @@
+[Unit]
+Description=agy webui
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/<user>/agy-webui
+ExecStart=/usr/bin/env node server.mjs
+Environment=PORT=7788
+Environment=HOST=127.0.0.1
+# 也可以不设，首次启动会自动生成随机密码并写入 data/password.txt
+# Environment=AGY_WEBUI_PASSWORD=change-me
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,33 @@
+{
+  "name": "agy-webui",
+  "version": "1.0.0",
+  "description": "Web UI for the agy CLI — streaming chat, tool-call inspection, and multi-machine control over SSH.",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "agy",
+    "antigravity",
+    "cli",
+    "web-ui",
+    "self-hosted",
+    "ssh",
+    "cloudflare-tunnel"
+  ],
+  "engines": {
+    "node": ">=23.4"
+  },
+  "files": [
+    "server.mjs",
+    "auth.mjs",
+    "machines.mjs",
+    "agy-store.mjs",
+    "public/",
+    "machines.example.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node server.mjs",
+    "check": "node --check server.mjs && node --check auth.mjs && node --check machines.mjs && node --check agy-store.mjs && node --check public/app.js && node --check public/theme.js"
+  }
+}

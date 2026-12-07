@@ -1,0 +1,11 @@
+# 运行时数据（密码、会话记录）
+data/
+
+# 机器清单包含主机名，按需提交
+machines.json
+
+node_modules/
+*.log
+.DS_Store
+.env
+.env.*
