@@ -975,6 +975,24 @@ function renderDirList(data) {
 
   state.dir.items = items;
   state.dir.index = -1;
+  placeDirList();
+}
+
+// 目录列表绝对定位在输入框下方：下方放不下就翻到上方，仍放不下再滚动面板
+function placeDirList() {
+  const panel = els.settingsPanel;
+  const list = els.cwdList;
+  const gap = 12;
+  const inputRect = els.cwd.getBoundingClientRect();
+  const panelRect = panel.getBoundingClientRect();
+  const below = panelRect.bottom - inputRect.bottom - gap;
+  const above = inputRect.top - panelRect.top - gap;
+
+  list.classList.toggle('is-flipped', list.offsetHeight > below && above > below);
+
+  const rect = list.getBoundingClientRect();
+  if (rect.bottom > panelRect.bottom) panel.scrollTop += rect.bottom - panelRect.bottom + gap;
+  else if (rect.top < panelRect.top) panel.scrollTop -= panelRect.top - rect.top + gap;
 }
 
 async function loadDirs(raw) {
@@ -1094,26 +1112,76 @@ els.sidebarToggle.addEventListener('click', () => setDrawer(true));
 els.sidebarClose.addEventListener('click', () => setDrawer(false));
 els.sidebarBackdrop.addEventListener('click', () => setDrawer(false));
 
-function setSettings(open) {
-  els.settingsPanel.hidden = !open;
-  els.settingsBtn.setAttribute('aria-expanded', String(open));
-  els.settingsBtn.classList.toggle('active', open);
-  if (open) {
-    els.model.focus({ preventScroll: true });
-  }
+let settingsTrigger = null;
+
+function settingsOpen() {
+  return els.settingsPanel.classList.contains('is-open');
 }
 
-els.settingsBtn.addEventListener('click', (event) => {
-  event.stopPropagation();
-  setSettings(els.settingsPanel.hidden);
-});
-els.settingsClose.addEventListener('click', () => setSettings(false));
-els.metaSummary.addEventListener('click', () => setSettings(true));
-els.settingsPanel.addEventListener('click', (event) => event.stopPropagation());
+function setSettings(open, { restoreFocus = true } = {}) {
+  if (open === settingsOpen()) return;
+  const panel = els.settingsPanel;
 
-addEventListener('click', () => {
-  if (!els.settingsPanel.hidden) setSettings(false);
+  if (open) settingsTrigger = document.activeElement;
+
+  panel.classList.toggle('is-open', open);
+  panel.inert = !open;
+  panel.setAttribute('aria-hidden', String(!open));
+  panel.classList.remove('is-scrolled');
+  panel.scrollTop = 0;
+
+  els.settingsBtn.setAttribute('aria-expanded', String(open));
+  els.settingsBtn.classList.toggle('active', open);
+  els.metaSummary.setAttribute('aria-expanded', String(open));
+
+  if (open) {
+    syncSegmentThumbs();
+    if (!coarsePointer.matches) els.model.focus({ preventScroll: true });
+  } else {
+    closeDirList();
+    if (restoreFocus && settingsTrigger?.isConnected) {
+      settingsTrigger.focus({ preventScroll: true });
+    }
+  }
+
+  if (!open) settingsTrigger = null;
+}
+
+els.settingsBtn.addEventListener('click', () => setSettings(!settingsOpen()));
+els.metaSummary.addEventListener('click', () => setSettings(!settingsOpen()));
+els.settingsClose.addEventListener('click', () => setSettings(false));
+
+els.settingsPanel.addEventListener('scroll', () => {
+  els.settingsPanel.classList.toggle('is-scrolled', els.settingsPanel.scrollTop > 0);
+}, { passive: true });
+
+document.addEventListener('click', (event) => {
+  if (!settingsOpen()) return;
+  const target = event.target;
+  if (
+    els.settingsPanel.contains(target) ||
+    els.settingsBtn.contains(target) ||
+    els.metaSummary.contains(target)
+  ) {
+    return;
+  }
+  setSettings(false, { restoreFocus: false });
 });
+
+// --------------------------------------------------------- segmented control
+
+function syncSegmentThumb(group) {
+  const thumb = group.querySelector('.seg-thumb');
+  const active = group.querySelector('button.active');
+  if (!thumb || !active || !active.offsetWidth) return;
+  thumb.style.width = `${active.offsetWidth}px`;
+  thumb.style.transform = `translateX(${active.offsetLeft}px)`;
+}
+
+function syncSegmentThumbs() {
+  syncSegmentThumb(els.effortSeg);
+  syncSegmentThumb(els.modeSeg);
+}
 
 function pickSegment(group, value, onChange) {
   for (const button of group.querySelectorAll('button')) {
@@ -1121,8 +1189,19 @@ function pickSegment(group, value, onChange) {
     button.classList.toggle('active', active);
     button.setAttribute('aria-pressed', String(active));
   }
+  syncSegmentThumb(group);
   onChange(value);
 }
+
+for (const group of [els.effortSeg, els.modeSeg]) {
+  const thumb = document.createElement('span');
+  thumb.className = 'seg-thumb';
+  thumb.setAttribute('aria-hidden', 'true');
+  group.prepend(thumb);
+  new ResizeObserver(syncSegmentThumbs).observe(group);
+}
+
+document.fonts?.ready.then(syncSegmentThumbs);
 
 function wireSegment(group, values, apply) {
   group.addEventListener('click', (event) => {
