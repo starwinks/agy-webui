@@ -1,6 +1,6 @@
 # agy-webui
 
-Self-hosted web UI for the [`agy`](#) CLI: streaming chat, tool-call inspection, browsable history, and **multi-machine control** (local + remote hosts over SSH).
+Self-hosted web UI for the `agy` CLI: streaming chat, tool-call inspection, browsable history, and **multi-machine control** (local + remote hosts over SSH).
 
 <p align="center">
   <img src="docs/picker-dark.png" alt="Machine picker" width="820" />
