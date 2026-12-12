@@ -1,17 +1,24 @@
 {
+  "hosts": {
+    "agy.example.com": "agy",
+    "codex.example.com": "codex"
+  },
   "machines": [
     {
       "id": "local",
       "label": "本机",
       "kind": "local",
-      "cwd": "~"
+      "cwd": "~",
+      "agents": ["agy", "codex"]
     },
     {
       "id": "gpu1",
       "label": "GPU 节点",
       "kind": "ssh",
       "host": "gpu1",
-      "cwd": "~"
+      "cwd": "~",
+      "agy": "agy",
+      "codex": "codex"
     }
   ]
 }

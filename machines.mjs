@@ -16,12 +16,17 @@ function readConfig() {
   try {
     const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
     if (Array.isArray(raw.machines) && raw.machines.length) {
-      return { machines: raw.machines, file: CONFIG_FILE };
+      return {
+        machines: raw.machines,
+        hosts: raw.hosts && typeof raw.hosts === 'object' ? raw.hosts : {},
+        file: CONFIG_FILE,
+      };
     }
   } catch {}
   // 默认只带本机；新增机器请参考 machines.example.json
   return {
     machines: [{ id: 'local', label: '本机', kind: 'local', cwd: '.' }],
+    hosts: {},
     file: null,
   };
 }
@@ -42,6 +47,11 @@ function normalize(entry, index) {
           : '~',
     host: kind === 'ssh' && typeof entry.host === 'string' ? entry.host : null,
     agy: typeof entry.agy === 'string' && entry.agy ? entry.agy : 'agy',
+    codex: typeof entry.codex === 'string' && entry.codex ? entry.codex : 'codex',
+    // 未显式声明时两种 agent 都允许，实际可用性由探测决定
+    agents: Array.isArray(entry.agents)
+      ? entry.agents.filter((name) => name === 'agy' || name === 'codex')
+      : ['agy', 'codex'],
   };
 }
 
@@ -56,12 +66,21 @@ export const machines = new Map(
 
 export const configFile = config.file;
 
+// hostname -> agent，用来让 codex.example.com 走 codex、agy.example.com 走 agy
+export const hostAgents = Object.fromEntries(
+  Object.entries(config.hosts || {})
+    .filter(([, agent]) => agent === 'agy' || agent === 'codex')
+    .map(([host, agent]) => [host.toLowerCase(), agent]),
+);
+
 export function machineList() {
   return [...machines.values()].map((m) => ({
     id: m.id,
     label: m.label,
     kind: m.kind,
     host: m.host,
+    cwd: m.kind === 'local' ? m.cwd : undefined,
+    agents: m.agents,
   }));
 }
 
@@ -71,7 +90,7 @@ export function getMachine(id) {
 
 // --------------------------------------------------------------- ssh helpers
 
-function shellQuote(value) {
+export function shellQuote(value) {
   return `'${String(value).replace(/'/g, `'\\''`)}'`;
 }
 
@@ -414,14 +433,16 @@ export function parseModels(out) {
 
 const probes = new Map();
 
-export async function probeMachine(machine, ttl = 15000) {
-  const hit = probes.get(machine.id);
+export async function probeMachine(machine, agent = 'agy', ttl = 15000) {
+  const cacheKey = `${machine.id}:${agent}`;
+  const hit = probes.get(cacheKey);
   if (hit && Date.now() - hit.at < ttl) return hit.value;
+  const bin = agent === 'codex' ? machine.codex : machine.agy;
   const started = Date.now();
   const value = (async () => {
     if (machine.kind === 'local') {
       return new Promise((resolve) => {
-        const child = spawn(machine.agy, ['--version'], { stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawn(bin, ['--version'], { stdio: ['ignore', 'pipe', 'pipe'] });
         let out = '';
         let err = '';
         const timer = setTimeout(() => {
@@ -442,7 +463,7 @@ export async function probeMachine(machine, ttl = 15000) {
               ? { online: true, version: out.trim() || null, latencyMs: Date.now() - started }
               : {
                   online: false,
-                  error: err.trim() || `agy 退出码 ${code}`,
+                  error: err.trim() || `${agent} 退出码 ${code}`,
                   latencyMs: Date.now() - started,
                 },
           );
@@ -452,7 +473,7 @@ export async function probeMachine(machine, ttl = 15000) {
     try {
       const { out } = await runSsh(
         machine,
-        sshCommand(machine, [machine.agy, '--version']),
+        sshCommand(machine, [bin, '--version']),
         { timeout: 12000 },
       );
       return { online: true, version: out.trim() || null, latencyMs: Date.now() - started };
@@ -460,26 +481,50 @@ export async function probeMachine(machine, ttl = 15000) {
       return { online: false, error: error.message, latencyMs: Date.now() - started };
     }
   })();
-  probes.set(machine.id, { at: Date.now(), value });
+  probes.set(cacheKey, { at: Date.now(), value });
   return value;
 }
 
 // 远程工作目录校验（带缓存）
 const dirCache = new Map();
 
+const homeCache = new Map();
+
+// ssh 里的引号会阻止 ~ 展开，所以先问远端拿 $HOME 再拼绝对路径
+export async function remoteHome(machine) {
+  const hit = homeCache.get(machine.id);
+  if (hit && Date.now() - hit.at < 600_000) return hit.value;
+  const { out } = await runSsh(machine, 'printf %s "$HOME"', { timeout: 10000 });
+  const value = out.trim();
+  if (!value) throw new Error('无法确定远端家目录');
+  homeCache.set(machine.id, { at: Date.now(), value });
+  return value;
+}
+
+export function expandRemotePath(home, input) {
+  if (!input) return home;
+  if (input === '~') return home;
+  if (input.startsWith('~/')) return `${home}${input.slice(1)}`;
+  return input;
+}
+
 export async function ensureRemoteCwd(machine, cwd) {
-  const key = `${machine.id}:${cwd}`;
+  const resolved = expandRemotePath(await remoteHome(machine), cwd);
+  const key = `${machine.id}:${resolved}`;
   const hit = dirCache.get(key);
   if (hit && Date.now() - hit.at < 60000) {
-    if (!hit.ok) throw new Error(`工作目录不存在: ${cwd}`);
-    return;
+    if (!hit.ok) throw new Error(`工作目录不存在: ${resolved}`);
+    return resolved;
   }
   try {
-    await runSsh(machine, sshCommand(machine, ['test', '-d', cwd]), { timeout: 12000 });
+    await runSsh(machine, sshCommand(machine, ['test', '-d', resolved]), {
+      timeout: 12000,
+    });
     dirCache.set(key, { at: Date.now(), ok: true });
+    return resolved;
   } catch {
     dirCache.set(key, { at: Date.now(), ok: false });
-    throw new Error(`工作目录不存在: ${cwd}`);
+    throw new Error(`工作目录不存在: ${resolved}`);
   }
 }
 

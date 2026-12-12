@@ -26,7 +26,15 @@ import {
   summaryIndex,
 } from './agy-store.mjs';
 import {
+  codexHistory,
+  codexToolOutput,
+  listCodexConversations,
+  listCodexModels,
+  spawnCodexTurn,
+} from './codex.mjs';
+import {
   configFile,
+  hostAgents,
   ensureRemoteCwd,
   remoteDirs,
   getMachine,
@@ -323,18 +331,51 @@ function localDirs(raw, limit = MAX_DIRS) {
 
 const sessions = new Map();
 
-function sessionClientKey(machine, key) {
-  return `${machine.id}:client:${key}`;
+function sessionClientKey(machine, agent, key) {
+  return `${machine.id}:${agent}:client:${key}`;
 }
 
-function sessionConvKey(machine, conversationId) {
-  return `${machine.id}:conv:${conversationId}`;
+function sessionConvKey(machine, agent, conversationId) {
+  return `${machine.id}:${agent}:conv:${conversationId}`;
+}
+
+const AGENT_NAMES = new Set(['agy', 'codex']);
+
+// 各 agent 支持的选项，前端据此渲染分段控件
+const AGENT_CAPABILITIES = {
+  agy: {
+    label: 'agy',
+    efforts: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
+    modes: ['default', 'accept-edits', 'auto', 'plan'],
+    historySource: '会话库',
+  },
+  codex: {
+    label: 'codex',
+    efforts: ['default', 'low', 'medium', 'high'],
+    modes: ['default', 'accept-edits', 'plan'],
+    historySource: 'rollout',
+  },
+};
+
+// 域名决定用哪个 agent；也允许 x-agent 头 / ?agent= 覆盖（本地调试用）
+function resolveAgent(req, url = null) {
+  const header = String(req.headers['x-agent'] || '').toLowerCase();
+  if (AGENT_NAMES.has(header)) return header;
+  const query = url?.searchParams.get('agent')?.toLowerCase();
+  if (AGENT_NAMES.has(query)) return query;
+  const host = String(req.headers.host || '').split(':')[0].toLowerCase();
+  if (hostAgents[host]) return hostAgents[host];
+  if (host.startsWith('codex.')) return 'codex';
+  return 'agy';
 }
 
 class Session {
   constructor({ machine, conversationId = null, options }) {
+    this.agent = 'agy';
     this.machine = machine;
-    this.key = conversationId ? sessionConvKey(machine, conversationId) : `new:${crypto.randomUUID()}`;
+    this.key = conversationId
+      ? sessionConvKey(machine, 'agy', conversationId)
+      : `new:${crypto.randomUUID()}`;
     this.clientKey = crypto.randomUUID();
     this.conversationId = conversationId;
     this.options = options;
@@ -344,7 +385,7 @@ class Session {
     this.lastActivity = Date.now();
     this.stderrTail = '';
     this.chain = Promise.resolve();
-    sessions.set(sessionClientKey(machine, this.clientKey), this);
+    sessions.set(sessionClientKey(machine, 'agy', this.clientKey), this);
     this.spawnProcess();
   }
 
@@ -407,7 +448,7 @@ class Session {
   }
 
   unregister() {
-    const clientKey = sessionClientKey(this.machine, this.clientKey);
+    const clientKey = sessionClientKey(this.machine, this.agent, this.clientKey);
     if (sessions.get(clientKey) === this) sessions.delete(clientKey);
     if (sessions.get(this.key) === this) sessions.delete(this.key);
   }
@@ -447,7 +488,7 @@ class Session {
       if (id && id !== this.conversationId) {
         if (sessions.get(this.key) === this) sessions.delete(this.key);
         this.conversationId = id;
-        this.key = sessionConvKey(this.machine, id);
+        this.key = sessionConvKey(this.machine, this.agent, id);
         sessions.set(this.key, this);
       }
       this.broadcast({ event: 'init', conversation_id: id, cwd: this.options.cwd });
@@ -619,6 +660,284 @@ class Session {
   }
 }
 
+
+class CodexSession {
+  constructor({ machine, conversationId = null, options }) {
+    this.agent = 'codex';
+    this.machine = machine;
+    this.key = conversationId
+      ? sessionConvKey(machine, 'codex', conversationId)
+      : `new:${crypto.randomUUID()}`;
+    this.clientKey = crypto.randomUUID();
+    this.conversationId = conversationId;
+    this.options = options;
+    this.turn = null;
+    this.child = null;
+    this.exited = false;
+    this.lastActivity = Date.now();
+    this.stderrTail = '';
+    this.chain = Promise.resolve();
+    this.steps = new Map();
+    sessions.set(sessionClientKey(machine, 'codex', this.clientKey), this);
+  }
+
+  unregister() {
+    const clientKey = sessionClientKey(this.machine, this.agent, this.clientKey);
+    if (sessions.get(clientKey) === this) sessions.delete(clientKey);
+    if (sessions.get(this.key) === this) sessions.delete(this.key);
+  }
+
+  beginTurn(user) {
+    this.lastActivity = Date.now();
+    this.steps = new Map();
+    this.turn = {
+      id: crypto.randomUUID(),
+      user,
+      blocks: [],
+      text: '',
+      startedAt: Date.now(),
+      listeners: new Set(),
+    };
+    return this.turn;
+  }
+
+  broadcast(payload) {
+    if (!this.turn) return;
+    const line = JSON.stringify(payload) + '\n';
+    for (const res of this.turn.listeners) {
+      if (!res.destroyed && !res.writableEnded) res.write(line);
+    }
+  }
+
+  writeUser(text) {
+    if (this.child) return false;
+    let child;
+    try {
+      child = spawnCodexTurn(this.machine, {
+        conversationId: this.conversationId,
+        options: this.options,
+        prompt: text,
+      });
+    } catch (error) {
+      this.failTurn('ERROR', `无法启动 codex: ${error.message}`);
+      return true;
+    }
+    this.child = child;
+
+    readline.createInterface({ input: child.stdout }).on('line', (line) => {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('{')) return;
+      let event;
+      try {
+        event = JSON.parse(trimmed);
+      } catch {
+        return;
+      }
+      this.lastActivity = Date.now();
+      this.chain = this.chain
+        .then(() => this.handleEvent(event))
+        .catch((error) => console.error('[codex] 事件处理失败:', error));
+    });
+
+    child.stderr.on('data', (data) => {
+      this.stderrTail = (this.stderrTail + data.toString()).slice(-4000);
+    });
+
+    child.on('error', (error) => {
+      this.child = null;
+      this.failTurn('ERROR', `无法启动 codex: ${error.message}`);
+    });
+
+    child.on('exit', (code, signal) => {
+      this.child = null;
+      this.exited = true;
+      this.chain.then(() => {
+        this.unregister();
+        if (this.turn) {
+          const message =
+            this.stderrTail.trim() || `codex 进程退出 (${signal || code})`;
+          this.failTurn('CLOSED', message);
+        }
+      });
+    });
+
+    return true;
+  }
+
+  stepIndex(itemId) {
+    if (!itemId) return ++this._seq || (this._seq = 1);
+    let index = this.steps.get(itemId);
+    if (!index) {
+      this._seq = (this._seq || 0) + 1;
+      index = this._seq;
+      this.steps.set(itemId, index);
+    }
+    return index;
+  }
+
+  async handleEvent(event) {
+    if (event.type === 'thread.started') {
+      const id = event.thread_id;
+      if (id && id !== this.conversationId) {
+        if (sessions.get(this.key) === this) sessions.delete(this.key);
+        this.conversationId = id;
+        this.key = sessionConvKey(this.machine, this.agent, id);
+        sessions.set(this.key, this);
+      }
+      this.broadcast({
+        event: 'init',
+        conversation_id: this.conversationId,
+        cwd: this.options.cwd,
+      });
+      return;
+    }
+
+    if (event.type === 'item.started' || event.type === 'item.completed') {
+      const item = event.item || {};
+      const done = event.type === 'item.completed';
+      const step = this.stepIndex(item.id);
+      const turn = this.turn;
+      if (!turn) return;
+
+      if (item.type === 'agent_message') {
+        if (!done || !item.text) return;
+        turn.text += item.text;
+        turn.blocks.push({ type: 'text', step, text: item.text });
+        this.broadcast({
+          event: 'step_update',
+          step_update: {
+            step_type: 'agent_response',
+            state: 'DONE',
+            step_index: step,
+            text_delta: item.text,
+          },
+        });
+        return;
+      }
+
+      if (item.type === 'reasoning') return;
+
+      const name =
+        item.type === 'command_execution'
+          ? 'run_command'
+          : item.type === 'file_change'
+            ? 'apply_patch'
+            : item.type === 'mcp_tool_call'
+              ? item.name || 'mcp_tool'
+              : item.type || 'tool';
+      const params =
+        item.type === 'command_execution'
+          ? { command: item.command }
+          : item.type === 'file_change'
+            ? { changes: item.changes }
+            : (item.arguments ?? item.input ?? null);
+      const output =
+        item.type === 'command_execution'
+          ? (item.aggregated_output ?? '')
+          : (item.output ?? null);
+
+      let block = turn.blocks.find((b) => b.type === 'tool' && b.step === step);
+      if (!block) {
+        block = { type: 'tool', step, name, params, output: null, state: 'ACTIVE' };
+        turn.blocks.push(block);
+      }
+      if (done) {
+        block.state = 'DONE';
+        block.output = output;
+        block.exitCode = item.exit_code ?? null;
+      }
+      this.broadcast({
+        event: 'step_update',
+        step_update: {
+          step_type: 'tool',
+          state: done ? 'DONE' : 'ACTIVE',
+          step_index: step,
+          tool_name: name,
+          tool_info: { parameters: params, output: done ? output : null },
+          duration_seconds: item.duration_ms ? item.duration_ms / 1000 : null,
+        },
+      });
+      return;
+    }
+
+    if (event.type === 'turn.completed') {
+      const turn = this.turn;
+      if (!turn) return;
+      const usage = event.usage
+        ? {
+            input_tokens: event.usage.input_tokens || 0,
+            output_tokens: event.usage.output_tokens || 0,
+            total_tokens:
+              (event.usage.input_tokens || 0) + (event.usage.output_tokens || 0),
+          }
+        : null;
+      const duration = (Date.now() - turn.startedAt) / 1000;
+      this.broadcast({
+        event: 'result',
+        result: { status: 'SUCCESS', error: null, usage, duration_seconds: duration },
+      });
+      await this.finishTurn({ status: 'SUCCESS', error: null, usage, duration });
+      return;
+    }
+
+    if (event.type === 'turn.failed' || event.type === 'error') {
+      const message =
+        event.error?.message || event.message || this.stderrTail.trim() || 'codex 运行失败';
+      this.failTurn('ERROR', message);
+    }
+  }
+
+  failTurn(status, message) {
+    const turn = this.turn;
+    if (!turn) return;
+    this.broadcast({ event: 'error', error: message });
+    this.finishTurn({
+      status,
+      error: message,
+      usage: null,
+      duration: (Date.now() - turn.startedAt) / 1000,
+    });
+  }
+
+  async finishTurn(result) {
+    const turn = this.turn;
+    if (!turn) return;
+    this.turn = null;
+    this.lastActivity = Date.now();
+    for (const res of turn.listeners) {
+      if (!res.destroyed && !res.writableEnded) {
+        try {
+          res.end();
+        } catch {}
+      }
+    }
+    turn.listeners.clear();
+  }
+
+  stop() {
+    const child = this.child;
+    if (!child) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {}
+        resolve();
+      }, 3000);
+      child.once('exit', () => {
+        clearTimeout(timer);
+        resolve();
+      });
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+  }
+}
+
 function optionsChanged(a, b) {
   return (
     a.cwd !== b.cwd ||
@@ -651,14 +970,14 @@ async function validateCwd(machine, cwd) {
   if (machine.kind === 'local') {
     const info = await stat(cwd);
     if (!info.isDirectory()) throw new Error('不是目录');
-    return;
+    return cwd;
   }
-  await ensureRemoteCwd(machine, cwd);
+  return ensureRemoteCwd(machine, cwd);
 }
 
 // --------------------------------------------------------------- API routes
 
-async function handleChat(req, res, machine) {
+async function handleChat(req, res, machine, agent) {
   const body = await readJson(req);
   const message = typeof body.message === 'string' ? body.message.trim() : '';
   if (!message) return json(res, 400, { error: '缺少 message' });
@@ -670,7 +989,7 @@ async function handleChat(req, res, machine) {
   const options = normalizeOptions(body.options || {}, machine);
 
   try {
-    await validateCwd(machine, options.cwd);
+    options.cwd = await validateCwd(machine, options.cwd);
   } catch {
     return json(res, 400, { error: `工作目录不存在: ${options.cwd}` });
   }
@@ -679,9 +998,9 @@ async function handleChat(req, res, machine) {
     typeof body.sessionKey === 'string' && body.sessionKey ? body.sessionKey : null;
 
   let session = conversationId
-    ? sessions.get(sessionConvKey(machine, conversationId)) || null
+    ? sessions.get(sessionConvKey(machine, agent, conversationId)) || null
     : clientKey
-      ? sessions.get(sessionClientKey(machine, clientKey)) || null
+      ? sessions.get(sessionClientKey(machine, agent, clientKey)) || null
       : null;
 
   if (session && session.turn) {
@@ -694,7 +1013,10 @@ async function handleChat(req, res, machine) {
   }
 
   if (!session) {
-    session = new Session({ machine, conversationId, options });
+    session =
+      agent === 'codex'
+        ? new CodexSession({ machine, conversationId, options })
+        : new Session({ machine, conversationId, options });
     sessions.set(session.key, session);
   }
 
@@ -756,10 +1078,15 @@ async function handleApi(req, res, url) {
     return json(res, 200, { ok: true }, { 'set-cookie': clearCookie(req) });
   }
 
+  const agent = resolveAgent(req, url);
+
   if (req.method === 'GET' && url.pathname === '/api/config') {
     return json(res, 200, {
       port: PORT,
       node: process.version,
+      agent: resolveAgent(req, url),
+      hosts: hostAgents,
+      capabilities: AGENT_CAPABILITIES,
       machines: machineList(),
       configFile,
     });
@@ -769,7 +1096,7 @@ async function handleApi(req, res, url) {
     const items = await Promise.all(
       machineList().map(async (info) => {
         const machine = getMachine(info.id);
-        const status = await probeMachine(machine);
+        const status = await probeMachine(machine, agent);
         return { ...info, cwd: machine.cwd, ...status };
       }),
     );
@@ -795,15 +1122,27 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === 'GET' && rest.length === 1 && rest[0] === 'models') {
+    if (agent === 'codex') {
+      try {
+        return json(res, 200, { models: await listCodexModels(machine) });
+      } catch (error) {
+        return json(res, 200, { models: [], error: error.message });
+      }
+    }
     const { list, error } = await listModels(machine);
     return json(res, 200, { models: list || [], error });
   }
 
   if (req.method === 'GET' && rest.length === 1 && rest[0] === 'conversations') {
-    const { rows, error } = await listConversations(
-      machine,
-      url.searchParams.get('force') === '1',
-    );
+    const force = url.searchParams.get('force') === '1';
+    if (agent === 'codex') {
+      try {
+        return json(res, 200, { conversations: await listCodexConversations(machine, force) });
+      } catch (error) {
+        return json(res, 200, { conversations: [], error: `读取 codex 会话失败: ${error.message}` });
+      }
+    }
+    const { rows, error } = await listConversations(machine, force);
     return json(res, 200, { conversations: rows || [], error });
   }
 
@@ -812,15 +1151,17 @@ async function handleApi(req, res, url) {
 
     if (rest[2] === 'step' && rest[3] && rest[4] === 'output') {
       const stepIndex = Number(rest[3]);
-      const cacheKey = `${machine.id}:${id}:${stepIndex}`;
+      const cacheKey = `${machine.id}:${agent}:${id}:${stepIndex}`;
       let output = outputCache.get(cacheKey);
       if (output === undefined) {
         output =
-          machine.kind === 'local'
-            ? readToolOutput(id, stepIndex)
-            : await remoteToolOutput(machine, id, stepIndex)
-                .then((payload) => parseToolPayload(payload))
-                .catch(() => null);
+          agent === 'codex'
+            ? await codexToolOutput(machine, id, stepIndex).catch(() => null)
+            : machine.kind === 'local'
+              ? readToolOutput(id, stepIndex)
+              : await remoteToolOutput(machine, id, stepIndex)
+                  .then((payload) => parseToolPayload(payload))
+                  .catch(() => null);
         if (outputCache.size > 64) outputCache.delete(outputCache.keys().next().value);
         outputCache.set(cacheKey, output);
       }
@@ -831,6 +1172,31 @@ async function handleApi(req, res, url) {
     const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 15, 1), 100);
     const beforeParam = url.searchParams.get('before');
     const before = beforeParam == null ? null : Number(beforeParam);
+
+    if (agent === 'codex') {
+      try {
+        const data = await codexHistory(machine, id, { before, limit });
+        if (!data) {
+          return json(res, 200, {
+            conversationId: id,
+            turns: [],
+            totalTurns: 0,
+            source: 'none',
+          });
+        }
+        return json(res, 200, {
+          conversationId: id,
+          createdAt: data.createdAt,
+          cwd: null,
+          turns: data.turns,
+          from: data.from,
+          totalTurns: data.totalTurns,
+          source: 'codex',
+        });
+      } catch (error) {
+        return json(res, 502, { error: `读取 codex 历史失败: ${error.message}` });
+      }
+    }
 
     if (!isConversationId(id)) {
       return json(res, 200, { conversationId: id, turns: [], totalTurns: 0, source: 'none' });
@@ -880,7 +1246,7 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === 'POST' && rest.length === 1 && rest[0] === 'chat') {
-    return handleChat(req, res, machine);
+    return handleChat(req, res, machine, agent);
   }
 
   if (req.method === 'POST' && rest[0] === 'turns' && rest[1] && rest[2] === 'stop') {

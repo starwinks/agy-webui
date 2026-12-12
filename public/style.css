@@ -1700,6 +1700,15 @@ a {
   letter-spacing: -0.2px;
 }
 
+.picker-agent {
+  font-family: var(--mono);
+  font-size: 0.95em;
+  padding: 1px 6px;
+  border-radius: 5px;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
 .picker-lead {
   margin: 0 0 22px;
   color: var(--muted);

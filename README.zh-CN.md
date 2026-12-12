@@ -17,6 +17,7 @@
 
 ## 特性
 
+- **双 agent** — `agy` 与 `codex`，按域名选择（见「Agent」）。
 - **流式输出**：直接消费 `agy --input-format stream-json --output-format stream-json`，文本按增量渲染。
 - **工具调用卡片**：参数与输出可折叠；输出较长时按需加载，打开历史不卡顿。
 - **真实历史**：直接读取 agy 自己的会话库（`~/.gemini/antigravity*/conversations/*.db`），CLI 或其它客户端创建的对话也能看到；只读访问，绝不改动已有数据。
@@ -73,12 +74,42 @@ AGY_WEBUI_PASSWORD='你的强密码' npm start
 
 模型名本身带强度后缀时（如 `gemini-4-neon-xhigh`），推理强度会被锁定，因为 agy 会拒绝冲突的 `--effort`。
 
+### Agent
+
+支持两种 CLI agent，每个请求只会落到其中一个：
+
+1. `x-agent` 请求头（前端使用）
+2. `?agent=` 查询参数
+3. `machines.json` 里的 `hosts` 映射
+4. 域名前缀 `codex.` / `agy.`
+5. 其余情况默认 `agy`
+
+```json
+{
+  "hosts": { "agy.example.com": "agy", "codex.example.com": "codex" },
+  "machines": [ /* ... */ ]
+}
+```
+
+| | `agy` | `codex` |
+|---|---|---|
+| 传输 | 常驻进程 + `--input-format stream-json` | 每轮一个进程，`codex exec --json`（续聊用 `codex exec resume <id>`） |
+| 文本输出 | 逐 token 增量 | 消息项完成时整段给出 |
+| 历史 | 会话库（`steps` 表） | rollout JSONL（`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`） |
+| 标题 | 摘要库 | `~/.codex/session_index.jsonl`，否则取首条用户消息 |
+| 强度 | `--effort low…max` | `-c model_reasoning_effort=low|medium|high` |
+| 模式 | `--mode accept-edits|auto|plan` | `-s read-only|workspace-write` / `--dangerously-bypass-approvals-and-sandbox` |
+| 模型 | `agy models` | `~/.codex/models_cache.json` |
+
+codex 只在消息项完成时输出，所以回复是一段一段出现的，不会逐字滚动；工具卡片仍会随命令开始/结束即时更新。
+
 ### 机器
 
 `machines.json`（参考 `machines.example.json`；真实文件已被 `.gitignore` 忽略）：
 
 ```json
 {
+  "hosts": { "agy.example.com": "agy", "codex.example.com": "codex" },
   "machines": [
     { "id": "local", "label": "本机", "kind": "local", "cwd": "~" },
     { "id": "gpu1", "label": "GPU 节点", "kind": "ssh", "host": "gpu1", "cwd": "~/projects" }
@@ -200,6 +231,9 @@ CF_ACCESS_AUD=<application audience tag>
 - 远程模式不做额外沙箱，权限等同该 SSH 账号。
 
 ## 已知限制
+
+- codex 的回复按消息项整段到达，不是 token 级增量。
+- 一个域名只应由**一个**隧道连接器提供。若要把不同域名分到不同机器，请给每台机器建各自的隧道 —— 同一隧道的多个连接器如果 ingress 不同，请求落到缺少该规则的连接器上会间歇性 404。
 
 - `agy` 的 stream-json 协议未公开，实现基于实测事件格式；agy 升级导致字段变化时需要同步调整。
 - 会话库为只读解析，若 agy 改动 protobuf schema，历史展示可能降级为「无记录」，不影响新对话。

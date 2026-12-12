@@ -17,9 +17,10 @@ browser ──HTTP(S)──> server.mjs ──stdin/stdout (stream-json)──> 
 
 ## Features
 
+- **Two agents** — `agy` and `codex`; pick one per hostname (see [Agents](#agents)).
 - **Streaming output** — consumes `agy --input-format stream-json --output-format stream-json` and renders text deltas as they arrive.
 - **Tool-call cards** — arguments and output are collapsible; long output is fetched on demand so opening a history entry stays fast.
-- **Real history** — reads agy's own conversation databases (`~/.gemini/antigravity*/conversations/*.db`), so sessions created by the CLI or other clients show up too. Read-only: existing data is never modified.
+- **Real history** — reads the CLI's own storage (agy's `~/.gemini/antigravity*/conversations/*.db`, codex's `~/.codex/sessions/**/rollout-*.jsonl`), so sessions created by the CLI or other clients show up too. Read-only: existing data is never modified.
 - **Paged history** — only the latest 10 turns load first; older turns stream in on demand, so even 30 MB conversations open instantly.
 - **Multi-machine** — declare local and SSH hosts in `machines.json`; the home page shows online state and latency, and `/<machineId>` opens that machine.
 - **Auth** — scrypt password hashing, HMAC-signed cookies, login rate limiting, optional Cloudflare Access (SSO).
@@ -73,12 +74,42 @@ The gear button next to **Send** opens the session settings: model, reasoning ef
 
 Models whose name already encodes an effort level (e.g. `gemini-4-neon-xhigh`) lock the effort control, since agy rejects a conflicting `--effort`.
 
+### Agents
+
+Two CLI agents are supported. Each request is resolved to exactly one agent:
+
+1. `x-agent` header (used by the UI),
+2. `?agent=` query parameter,
+3. the `hosts` map in `machines.json`,
+4. a `codex.` / `agy.` hostname prefix,
+5. otherwise `agy`.
+
+```json
+{
+  "hosts": { "agy.example.com": "agy", "codex.example.com": "codex" },
+  "machines": [ /* ... */ ]
+}
+```
+
+| | `agy` | `codex` |
+|---|---|---|
+| Transport | one long-lived process, `--input-format stream-json` | one process per turn, `codex exec --json` (resumed with `codex exec resume <id>`) |
+| Text output | token deltas | whole message when the item completes |
+| History | conversation DB (`steps` table) | rollout JSONL (`~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`) |
+| Titles | summary DB | `~/.codex/session_index.jsonl`, else first user message |
+| Effort | `--effort low…max` | `-c model_reasoning_effort=low|medium|high` |
+| Mode | `--mode accept-edits|auto|plan` | `-s read-only|workspace-write` / `--dangerously-bypass-approvals-and-sandbox` |
+| Models | `agy models` | `~/.codex/models_cache.json` |
+
+Because codex prints a message only once the item is complete, its replies appear in blocks rather than character by character; tool cards still appear as each command starts and finishes.
+
 ### Machines
 
 `machines.json` (see `machines.example.json`; the real file is git-ignored):
 
 ```json
 {
+  "hosts": { "agy.example.com": "agy", "codex.example.com": "codex" },
   "machines": [
     { "id": "local", "label": "This host", "kind": "local", "cwd": "~" },
     { "id": "gpu1", "label": "GPU node", "kind": "ssh", "host": "gpu1", "cwd": "~/projects" }
@@ -94,8 +125,11 @@ Models whose name already encodes an effort level (e.g. `gemini-4-neon-xhigh`) l
 | `host` | For `ssh`: a host from `~/.ssh/config`, or `user@host` |
 | `cwd` | Default working directory; absolute for local (relative resolves against the repo), `~` allowed for remote |
 | `agy` | Optional path to the agy binary (useful remotely when the login shell is not a full environment) |
+| `codex` | Optional path to the codex binary |
 
-Remote connections run with `BatchMode=yes`, so password-less key auth must already work (`ssh <host> true` succeeds). Connect timeout is 8 s; online status is cached for 15 s.
+Remote connections run with `BatchMode=yes`, so password-less key auth must already work (`ssh <host> true` succeeds). Connect timeout is 8 s; online status is cached for 15 s and is probed for the agent the hostname selects (`agy --version` vs `codex --version`).
+
+`~` is expanded on the remote side before use, so `"cwd": "~"` works even though the path is quoted.
 
 ### Environment variables
 
@@ -200,6 +234,9 @@ Remote history is fetched with a single `ssh` call that pipes a small Python scr
 - Remote mode adds no sandbox — permissions equal those of the SSH account.
 
 ## Known limitations
+
+- codex replies are delivered per completed message item, not as token deltas.
+- One hostname should be served by **one** tunnel connector. If you split hostnames across machines, give each machine its own tunnel — two connectors on the same tunnel with different ingress rules make requests fail intermittently (404) on the connector that lacks the rule.
 
 - agy's stream-json protocol is undocumented; the implementation follows the observed event format and needs occasional adjustment when agy changes.
 - History parsing is read-only; if agy changes its protobuf schema, old history may degrade to "no record" without affecting new chats.

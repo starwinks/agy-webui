@@ -24,8 +24,9 @@ function showLogin() {
   els.passwordInput.focus();
 }
 
-async function apiFetch(url, options) {
-  const res = await fetch(url, options);
+async function apiFetch(url, options = {}) {
+  const headers = { ...(options.headers || {}), 'x-agent': state.agent };
+  const res = await fetch(url, { ...options, headers });
   if (res.status === 401) {
     showLogin();
     throw new Error('未登录');
@@ -93,6 +94,8 @@ const state = {
   sawResult: false,
   live: null,
   conversations: [],
+  agent: 'agy',
+  capabilities: null,
   machine: null,
   defaultCwd: '',
   effort: 'default',
@@ -415,7 +418,7 @@ function clearMessages() {
 function showEmpty() {
   clearMessages();
   const empty = el('div', 'empty');
-  empty.append(el('div', 'empty-mark', 'agy'));
+  empty.append(el('div', 'empty-mark', state.agent));
   empty.append(el('p', null, '输入消息，开始一次 CLI 对话。'));
   empty.append(el('p', 'empty-hint', '流式输出 · 工具调用可视化 · 对话可续接'));
   els.messages.append(empty);
@@ -901,12 +904,20 @@ async function stopTurn() {
 function closeDirList() {
   state.dir.open = false;
   state.dir.index = -1;
+  dirItems().forEach((item) => {
+    item.classList.remove('active');
+    item.setAttribute('aria-selected', 'false');
+  });
   els.cwdList.hidden = true;
   els.cwd.setAttribute('aria-expanded', 'false');
 }
 
+function dirItems() {
+  return [...els.cwdList.querySelectorAll('.combo-item')];
+}
+
 function highlightDir(index) {
-  const items = els.cwdList.querySelectorAll('li');
+  const items = dirItems();
   if (!items.length) return;
   state.dir.index = (index + items.length) % items.length;
   items.forEach((item, i) => {
@@ -1032,7 +1043,7 @@ els.cwd.addEventListener('keydown', (event) => {
       return;
     }
     event.preventDefault();
-    const items = els.cwdList.querySelectorAll('.combo-item');
+    const items = dirItems();
     if (!items.length) return;
     if (state.dir.index === -1) {
       // 首次按键跳过「..」，直接选中第一个真实子目录
@@ -1067,8 +1078,8 @@ els.cwd.addEventListener('keydown', (event) => {
 });
 
 els.cwdList.addEventListener('mousedown', (event) => {
-  // 避免输入框先失焦
-  event.preventDefault();
+  // 只在条目上阻止失焦，拖动滚动条要保留原生行为
+  if (event.target.closest('.combo-item')) event.preventDefault();
 });
 
 els.cwdList.addEventListener('click', (event) => {
@@ -1076,13 +1087,6 @@ els.cwdList.addEventListener('click', (event) => {
   if (!item) return;
   chooseDir(item.dataset.path);
   els.cwd.focus();
-});
-
-els.cwdList.addEventListener('mousemove', (event) => {
-  const item = event.target.closest('.combo-item');
-  if (!item) return;
-  const items = [...els.cwdList.querySelectorAll('.combo-item')];
-  highlightDir(items.indexOf(item));
 });
 
 els.cwdUp.addEventListener('click', () => {
@@ -1095,8 +1099,12 @@ els.cwdUp.addEventListener('click', () => {
   }
 });
 
-document.addEventListener('click', (event) => {
-  if (!els.cwdCombo.contains(event.target)) closeDirList();
+document.addEventListener('pointerdown', (event) => {
+  const target = event.target;
+  if (els.cwdCombo.contains(target)) return;
+  if (els.settingsPanel.contains(target)) return;
+  if (els.settingsBtn.contains(target)) return;
+  if (state.dir.open) closeDirList();
 });
 
 // ------------------------------------------------------------ mobile chrome
@@ -1366,7 +1374,8 @@ async function loadMachines() {
 
 function machineCard(machine) {
   const link = el('a', `machine-card ${machine.online ? 'online' : 'offline'}`);
-  link.href = `/${machine.id}`;
+  const override = new URLSearchParams(location.search).get('agent');
+  link.href = `/${machine.id}${override ? `?agent=${encodeURIComponent(override)}` : ''}`;
 
   const top = el('div', 'machine-card-top');
   top.append(
@@ -1414,6 +1423,8 @@ async function boot() {
 
   if (!session?.authenticated) return showLogin();
 
+  await loadAgentConfig();
+
   if (route === 'picker') {
     setView('picker');
     await loadMachines();
@@ -1428,6 +1439,48 @@ async function boot() {
 boot();
 
 // --------------------------------------------------------------- chat 初始化
+
+async function loadAgentConfig() {
+  const override = new URLSearchParams(location.search).get('agent');
+  const suffix = override ? `?agent=${encodeURIComponent(override)}` : '';
+  try {
+    const cfg = await fetch(`/api/config${suffix}`).then((r) => r.json());
+    state.agent = cfg.agent === 'codex' ? 'codex' : 'agy';
+    state.capabilities = cfg.capabilities?.[state.agent] || null;
+    state.hosts = cfg.hosts || {};
+  } catch {}
+  applyCapabilities();
+}
+
+function applyCapabilities() {
+  const caps = state.capabilities;
+  const pickerAgent = document.getElementById('pickerAgent');
+  if (pickerAgent) pickerAgent.textContent = state.agent;
+
+  // 品牌与输入提示跟随 agent
+  document.querySelectorAll('.brand-mark').forEach((mark) => {
+    mark.textContent = state.agent;
+  });
+  document.querySelectorAll('.empty-mark').forEach((hero) => {
+    if (hero.textContent === 'agy' || hero.textContent === 'codex') hero.textContent = state.agent;
+  });
+  if (els.input) {
+    els.input.placeholder = `给 ${state.agent} 发消息…（Enter 发送，Shift+Enter 换行）`;
+  }
+
+  if (!caps) return;
+  const groups = [
+    [els.effortSeg, caps.efforts, 'effort'],
+    [els.modeSeg, caps.modes, 'mode'],
+  ];
+  for (const [group, allowed, key] of groups) {
+    for (const button of [...group.querySelectorAll('button[data-value]')]) {
+      if (!allowed.includes(button.dataset.value)) button.remove();
+    }
+    if (!allowed.includes(state[key])) state[key] = 'default';
+  }
+  syncSettingsSummary();
+}
 
 async function loadModels() {
   els.model.innerHTML = '';
@@ -1459,8 +1512,12 @@ async function loadMachine() {
       setSendDisabled(true);
       return;
     }
-    els.machineTag.textContent = machine.label;
-    els.machineTag.title = machine.kind === 'ssh' ? `ssh ${machine.host}` : '本机';
+    els.machineTag.textContent = `${machine.label} · ${state.agent}`;
+    const override = new URLSearchParams(location.search).get('agent');
+    els.machineTag.href = `/${override ? `?agent=${encodeURIComponent(override)}` : ''}`;
+    els.machineTag.title = `${
+      machine.kind === 'ssh' ? `ssh ${machine.host}` : '本机'
+    } · ${state.agent}`;
     els.serverInfo.textContent = `${machine.label} · ${machine.online ? '在线' : '离线'}`;
     if (!machine.online) {
       els.offlineBanner.hidden = false;

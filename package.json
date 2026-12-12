@@ -28,6 +28,6 @@
   ],
   "scripts": {
     "start": "node server.mjs",
-    "check": "node --check server.mjs && node --check auth.mjs && node --check machines.mjs && node --check agy-store.mjs && node --check public/app.js && node --check public/theme.js"
+    "check": "node --check server.mjs && node --check auth.mjs && node --check machines.mjs && node --check agy-store.mjs && node --check codex.mjs && node --check public/app.js && node --check public/theme.js"
   }
 }
